@@ -9,6 +9,7 @@ import com.alibaba.dashscope.utils.Constants;
 import com.lingfeng.interviewer.common.BusinessException;
 import com.lingfeng.interviewer.service.VoiceService;
 import jakarta.annotation.PostConstruct;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -19,6 +20,7 @@ import java.nio.ByteBuffer;
 
 
 //TODO：先看懂
+@Slf4j
 @Service
 public class VoiceServiceImpl implements VoiceService {
 
@@ -27,19 +29,21 @@ public class VoiceServiceImpl implements VoiceService {
 
     @PostConstruct
     public void init() {
-        // 直接强制覆盖 DashScope 的全局 Key
+        // DashScope 的 TTS（cosyvoice）在 2.22.5 里没有 per-request 的 apiKey 入口，
+        // 只能通过 Constants 这个全局静态变量传；ASR 是显式传参的。
+        // 这是 SDK 的限制，不是想要的写法 —— 同一个 JVM 里多套 Key 会互相覆盖。
+        // 至少做到两点：只赋值一次，且绝不把 Key 打进日志。
         Constants.apiKey = apiKey;
-        // 顺便打印出来确认 Spring 确实读到了
-        System.out.println(">>> DashScope Global apiKey = " + Constants.apiKey);
     }
 
     //asr语音转文本
     @Override
     public String speechToText(MultipartFile audio) {
 
+        File tempFile = null;
         try {
             // 把 MultipartFile 写到临时文件
-            File tempFile = File.createTempFile("asr-", ".wav");
+            tempFile = File.createTempFile("asr-", ".wav");
             audio.transferTo(tempFile);
 
             RecognitionParam param = RecognitionParam.builder()
@@ -48,11 +52,15 @@ public class VoiceServiceImpl implements VoiceService {
                     .build();
 
             Recognition recognizer = new Recognition();
-            String result = recognizer.call(param, tempFile);
-            tempFile.delete();
-            return result;
+            return recognizer.call(param, tempFile);
         } catch (Exception e) {
             throw new BusinessException("语音识别失败: " + e.getMessage());
+        } finally {
+            // 必须放 finally：识别抛异常时临时文件也要删，
+            // 否则跑久了 /tmp 会被几百个 wav 占满
+            if (tempFile != null && tempFile.exists() && !tempFile.delete()) {
+                log.warn("临时音频文件删除失败: {}", tempFile.getAbsolutePath());
+            }
         }
     }
 

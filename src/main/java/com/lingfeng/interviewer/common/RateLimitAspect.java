@@ -15,6 +15,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.util.Collections;
+import java.util.UUID;
 
 @Aspect
 @Component
@@ -52,7 +53,10 @@ public class RateLimitAspect {
                 Collections.singletonList(key),
                 String.valueOf(rateLimit.window() * 1000L),  // 秒转毫秒
                 String.valueOf(rateLimit.limit()),
-                String.valueOf(now)
+                String.valueOf(now),
+                // 第 4 个参数是本次请求的唯一 id：ZSET 的 member 必须唯一，
+                // 用时间戳会让同一毫秒的请求互相覆盖，导致计数偏少、限流失效
+                UUID.randomUUID().toString()
         );
 
         //4.返回0表示被限流（429 而不是 500，前端能区分"被限流"和"真出错了"）
@@ -73,9 +77,18 @@ public class RateLimitAspect {
 
         HttpServletRequest request = attrs.getRequest();
         String ip = request.getHeader("X-Forwarded-For");
-        if(ip == null || ip.isEmpty()){
-            ip = request.getRemoteAddr();
+        if (ip != null && !ip.isBlank()) {
+            // X-Forwarded-For 的格式是 "客户端, 代理1, 代理2"。
+            // 左边的值客户端可以随便伪造，只有最右边一项是离我们最近的代理追加的，
+            // 所以从右往左取第一个有效地址，取不到再退回 remoteAddr。
+            String[] parts = ip.split(",");
+            for (int i = parts.length - 1; i >= 0; i--) {
+                String candidate = parts[i].trim();
+                if (!candidate.isEmpty() && !"unknown".equalsIgnoreCase(candidate)) {
+                    return candidate;
+                }
+            }
         }
-        return ip;
+        return request.getRemoteAddr();
     }
 }
