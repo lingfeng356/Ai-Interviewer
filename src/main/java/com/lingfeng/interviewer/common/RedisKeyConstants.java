@@ -20,6 +20,9 @@ public class RedisKeyConstants {
     /** 面试官 Agent 的工作记忆（对候选人的观察笔记） */
     public static final String AGENT_MEMO = "agent:memo:";
 
+    /** 回答幂等：同一场面试 + 同一个 messageId 只处理一次，重复请求回放上次结果 */
+    public static final String INTERVIEW_REPLY_IDEM = "interview:reply:idem:";
+
     /* 模式取值：对外也用这些字符串，避免各处硬编码 */
     public static final String AGENT_MODE_AGENT = "AGENT";
     public static final String AGENT_MODE_CLASSIC = "CLASSIC";
@@ -52,5 +55,9 @@ public class RedisKeyConstants {
 
     public static String agentMemo(String sessionId){
         return AGENT_MEMO + sessionId;
+    }
+
+    public static String interviewReplyIdem(String sessionId, String messageId){
+        return INTERVIEW_REPLY_IDEM + sessionId + ":" + messageId;
     }
 }

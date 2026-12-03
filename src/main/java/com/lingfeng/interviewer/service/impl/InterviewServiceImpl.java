@@ -4,6 +4,8 @@ import cn.dev33.satoken.stp.StpUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.conditions.update.LambdaUpdateChainWrapper;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lingfeng.interviewer.agent.AgentPromptBuilder;
 import com.lingfeng.interviewer.agent.ChatHistoryMatcher;
 import com.lingfeng.interviewer.agent.InterviewAgent;
@@ -77,6 +79,9 @@ public class InterviewServiceImpl implements InterviewService {
 
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
+
+    @Autowired
+    private ObjectMapper objectMapper;
 
     /** Agent 模式的一轮执行（工具调用 + 轨迹 + 降级都在它内部） */
     @Autowired
@@ -168,6 +173,61 @@ public class InterviewServiceImpl implements InterviewService {
     }
 
     /**
+     * Redis 历史为空、但 MySQL 里有快照时，把快照回填进 Redis。
+     *
+     * 为什么需要：历史 7 天过期，而 session 还是 ONGOING。
+     * 不恢复的话，下一轮 answeredRounds 从 0 开始，面试会退回"自我介绍"。
+     */
+    private void restoreHistoryIfNeeded(InterviewSession session) {
+        String redisKey = RedisKeyConstants.interviewHistory(session.getSessionId());
+        Long size = stringRedisTemplate.opsForList().size(redisKey);
+        if (size != null && size > 0) {
+            return;
+        }
+
+        List<String> snapshot = parseSnapshot(session.getHistorySnapshot());
+        if (snapshot.isEmpty()) {
+            return;
+        }
+
+        // 只在 Redis 为空时回填，天然幂等：不会把历史复制成两份
+        stringRedisTemplate.opsForList().rightPushAll(redisKey, snapshot.toArray(new String[0]));
+        stringRedisTemplate.expire(redisKey, 7, TimeUnit.DAYS);
+        log.warn("Redis 历史缺失，已从 MySQL 快照恢复, sessionId={}, size={}",
+                session.getSessionId(), snapshot.size());
+    }
+
+    /** 把当前 Redis 历史整段写进 MySQL 快照（对话很短，整段覆盖比增量简单且不会错位） */
+    private void persistHistorySnapshot(String sessionId) {
+        try {
+            List<String> history = readHistory(sessionId);
+            if (history.isEmpty()) {
+                return;
+            }
+            interviewSessionMapper.update(null,
+                    new LambdaUpdateWrapper<InterviewSession>()
+                            .eq(InterviewSession::getSessionId, sessionId)
+                            .set(InterviewSession::getHistorySnapshot,
+                                    objectMapper.writeValueAsString(history)));
+        } catch (Exception e) {
+            // 快照是兜底能力，写失败不能影响正常回答
+            log.warn("持久化历史快照失败, sessionId={}", sessionId, e);
+        }
+    }
+
+    private List<String> parseSnapshot(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<List<String>>() { });
+        } catch (Exception e) {
+            log.warn("解析历史快照失败", e);
+            return List.of();
+        }
+    }
+
+    /**
      * 回答 + AI 追问。
      *
      * 为什么要加锁：同一场面试如果两个请求同时进来（用户手快连点、或者开了两个标签页），
@@ -178,6 +238,15 @@ public class InterviewServiceImpl implements InterviewService {
     @Override
     public ReplyVO reply(ReplyRequest request, String overrideProvider) {
         String sessionId = request.getSessionId();
+        String idemKey = idemKey(request);
+
+        // 1. 先查幂等缓存：同一 messageId 的重复请求直接回放上次结果，
+        //    不再调模型、不再写历史（典型场景：前端超时重发）
+        ReplyVO cached = readCachedReply(idemKey);
+        if (cached != null) {
+            log.info("命中回答幂等缓存, sessionId={}, messageId={}", sessionId, request.getMessageId());
+            return cached;
+        }
 
         RLock lock = redissonClient.getLock(RedisKeyConstants.interviewReplyLock(sessionId));
         boolean locked = false;
@@ -189,8 +258,19 @@ public class InterviewServiceImpl implements InterviewService {
                 throw new BusinessException("上一轮还在生成回答，请等 AI 说完再发送");
             }
 
+            // 2. 拿到锁后再查一次：两个并发请求都错过了第一层缓存，
+            //    后到的那个在这里命中，不会重复处理
+            cached = readCachedReply(idemKey);
+            if (cached != null) {
+                return cached;
+            }
+
             // 拿到锁了，真正的业务逻辑放在 doReply 里
-            return doReply(request, overrideProvider);
+            ReplyVO vo = doReply(request, overrideProvider);
+
+            // 3. 结果回放：把完整响应（含语音）缓存 10 分钟
+            writeCachedReply(idemKey, vo);
+            return vo;
         } catch (InterruptedException e) {
             // 线程被中断：先把中断标记恢复回去（这是规范做法），再转成业务异常
             Thread.currentThread().interrupt();
@@ -200,6 +280,41 @@ public class InterviewServiceImpl implements InterviewService {
             if (locked && lock.isHeldByCurrentThread()) {
                 lock.unlock();
             }
+        }
+    }
+
+    /** 幂等 key：没有 messageId 就返回 null（老客户端照常走） */
+    private String idemKey(ReplyRequest request) {
+        String messageId = request.getMessageId();
+        if (messageId == null || messageId.isBlank()) {
+            return null;
+        }
+        return RedisKeyConstants.interviewReplyIdem(request.getSessionId(), messageId.trim());
+    }
+
+    private ReplyVO readCachedReply(String key) {
+        if (key == null) {
+            return null;
+        }
+        try {
+            String json = stringRedisTemplate.opsForValue().get(key);
+            return json == null ? null : objectMapper.readValue(json, ReplyVO.class);
+        } catch (Exception e) {
+            // 缓存坏了不能影响正常回答
+            log.warn("读取回答幂等缓存失败, key={}", key, e);
+            return null;
+        }
+    }
+
+    private void writeCachedReply(String key, ReplyVO vo) {
+        if (key == null || vo == null) {
+            return;
+        }
+        try {
+            stringRedisTemplate.opsForValue().set(
+                    key, objectMapper.writeValueAsString(vo), 10, TimeUnit.MINUTES);
+        } catch (Exception e) {
+            log.warn("写入回答幂等缓存失败, key={}", key, e);
         }
     }
 
@@ -230,6 +345,8 @@ public class InterviewServiceImpl implements InterviewService {
 
         // 4. AI 回复存 redis（下次组装 messages 时会带上）
         stringRedisTemplate.opsForList().rightPush(ctx.redisKey(), "assistant:" + aiReply);
+        // 4.1 回复也落快照，恢复时才是完整的一问一答
+        persistHistorySnapshot(ctx.sessionId());
 
         // 5. AI 回复转语音
         byte[] audioBytes = voiceService.textToSpeech(aiReply);
@@ -286,6 +403,10 @@ public class InterviewServiceImpl implements InterviewService {
             throw new BusinessException("本场面试已结束，无法继续回答");
         }
 
+        // 2.1 Redis 历史缺失时（过期 / 实例切换 / 被清理），从 MySQL 快照恢复，
+        //     否则下面按"已回答轮数"算阶段会从 0 开始，面试直接退回自我介绍
+        restoreHistoryIfNeeded(session);
+
         // 3. 模型优先级：请求级覆盖(L2) > 会话配置(L1)
         String provider = (overrideProvider != null && !overrideProvider.isEmpty())
                 ? overrideProvider
@@ -301,6 +422,8 @@ public class InterviewServiceImpl implements InterviewService {
         // 4. 用户回答存 redis
         stringRedisTemplate.opsForList().rightPush(redisKey, "user:" + answer);
         stringRedisTemplate.expire(redisKey, 7, TimeUnit.DAYS);
+        // 4.1 同步落一份 MySQL 快照：即使后面模型调用失败/进程重启，这一轮回答也不会丢
+        persistHistorySnapshot(sessionId);
 
         // 5. 从 redis 读取完整历史
         Long sizeLong = stringRedisTemplate.opsForList().size(redisKey);
@@ -673,6 +796,8 @@ public class InterviewServiceImpl implements InterviewService {
         String redisKey = RedisKeyConstants.interviewHistory(sessionId);
         stringRedisTemplate.opsForList().rightPush(redisKey, "assistant:" + opening);
         stringRedisTemplate.expire(redisKey, 7, TimeUnit.DAYS);   // 7 天后自动清理
+        // 开场白也要进快照，否则恢复后第一句就没了
+        persistHistorySnapshot(sessionId);
 
         // 4.组装VO返回（带上开场所处的环节）
         StartInterviewVO vo = new StartInterviewVO();

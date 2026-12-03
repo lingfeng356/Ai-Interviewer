@@ -26,6 +26,7 @@ public class VoiceController {
     @PostMapping("/voice")
     public Result<Map<String, Object>> voiceInterview(
             @RequestParam String sessionId,
+            @RequestParam(required = false) String messageId,
             @RequestParam MultipartFile audio) {
 
         // 1. ASR
@@ -35,6 +36,8 @@ public class VoiceController {
         ReplyRequest request = new ReplyRequest();
         request.setSessionId(sessionId);
         request.setAnswer(userText);
+        // 语音同样支持幂等：超时重发时后端回放上次结果
+        request.setMessageId(messageId);
         ReplyVO reply = interviewService.reply(request);
 
         // 3. TTS

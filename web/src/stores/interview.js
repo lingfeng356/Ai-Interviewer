@@ -9,13 +9,20 @@ import {
 } from '@/api/interview'
 import { voiceInterview } from '@/api/voice'
 import { playBase64Audio, stopAudio } from '@/utils/audio'
-import { nowTime } from '@/utils/format'
+import { nowTime, uuid } from '@/utils/format'
 
 let messageSeq = 0
 function nextId() {
   messageSeq += 1
   return `msg_${Date.now()}_${messageSeq}`
 }
+
+/**
+ * 发送失败时保留 messageId：用户重发同样的内容会命中后端幂等，不会重复提问。
+ * 成功后才清空。
+ */
+let pendingText = { content: '', messageId: '' }
+let pendingVoiceId = ''
 
 /**
  * 面试 store：管理一场面试的会话状态与消息列表
@@ -104,12 +111,18 @@ export const useInterviewStore = defineStore('interview', () => {
     const text = String(answer || '').trim()
     if (!text) return
 
+    // 同一条内容重发就复用上次的 messageId，让后端把上次结果回放回来
+    if (pendingText.content !== text || !pendingText.messageId) {
+      pendingText = { content: text, messageId: uuid() }
+    }
+
     pushMessage({ role: 'user', content: text, from: 'text' })
     sending.value = true
     try {
       const data = await replyInterview({
         sessionId: sessionId.value,
-        answer: text
+        answer: text,
+        messageId: pendingText.messageId
       })
       pushMessage({
         role: 'ai',
@@ -124,6 +137,8 @@ export const useInterviewStore = defineStore('interview', () => {
       if (autoPlay.value && data.aiAudio) {
         playBase64Audio(data.aiAudio)
       }
+      // 成功才清空，失败保留以便重试时复用同一个幂等 id
+      pendingText = { content: '', messageId: '' }
       return data
     } finally {
       sending.value = false
@@ -133,9 +148,12 @@ export const useInterviewStore = defineStore('interview', () => {
   /* ---------------- 语音回答（录音上传） ---------------- */
   async function sendVoice(audioBlob) {
     if (!sessionId.value) throw new Error('请先开始面试')
+    if (!pendingVoiceId) {
+      pendingVoiceId = uuid()
+    }
     sending.value = true
     try {
-      const data = await voiceInterview(sessionId.value, audioBlob)
+      const data = await voiceInterview(sessionId.value, audioBlob, pendingVoiceId)
       pushMessage({
         role: 'user',
         content: data.userText || '（未识别到内容）',
@@ -153,6 +171,7 @@ export const useInterviewStore = defineStore('interview', () => {
       if (autoPlay.value && data.aiAudio) {
         playBase64Audio(data.aiAudio)
       }
+      pendingVoiceId = ''
       return data
     } finally {
       sending.value = false
