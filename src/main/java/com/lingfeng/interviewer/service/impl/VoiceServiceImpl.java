@@ -19,7 +19,23 @@ import java.io.File;
 import java.nio.ByteBuffer;
 
 
-//TODO：先看懂
+/**
+ * 语音识别与合成（阿里云 DashScope）。
+ *
+ * 【教学笔记 · 两个能力】
+ * speechToText：paraformer-v2，音频先落到临时文件，识别完在 finally 里删除
+ * textToSpeech：cosyvoice-v1，返回 mp3 字节数组，外面再转 base64 传给前端
+ *
+ * 【已知限制 · TTS 的 key 只能走全局】
+ * DashScope SDK 2.22.5 的 TTS 参数没有 per-request 的 apiKey 入口，
+ * 只能给 Constants.apiKey 赋值；ASR 则是显式传参。
+ * 这意味着同一个 JVM 里多套 Key 会互相覆盖——是 SDK 的限制，不是设计选择。
+ * 至少做到：只赋值一次、绝不把 Key 打进日志。
+ *
+ * 【面试常问】
+ * - 为什么临时文件要放 finally 删？（识别抛异常时也要清理，否则 /tmp 会被占满）
+ * - 为什么 TTS 是同步的？（回收音频要等合成完；要做低延迟应改成流式分句合成）
+ */
 @Slf4j
 @Service
 public class VoiceServiceImpl implements VoiceService {

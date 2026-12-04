@@ -7,6 +7,24 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
+/**
+ * 全局异常处理：把异常统一转成 Result。
+ *
+ * 【教学笔记 · 四个 handler，顺序不重要，具体程度重要】
+ * Spring 会挑“最具体”的异常类型匹配，不看声明顺序：
+ *   BusinessException            → 用它自带的 code（400/403/429）
+ *   NotLoginException            → HTTP 401（唯一改状态码的）
+ *   MethodArgumentNotValidException → 400 + 字段校验提示
+ *   RuntimeException             → 500 兜底
+ *
+ * 【为什么 NotLoginException 要单独接】
+ * 它本身是 RuntimeException。不单独接，会被兜底成 code=500 + HTTP 200，
+ * 前端只能靠文案猜“是不是登录过期了”。
+ *
+ * 【已知不足】
+ * 兜底 handler 仍然返回 HTTP 200（网关/监控识别不出 5xx），
+ * 而且把 e.getMessage() 直接透给前端，可能泄露 SQL、路径。
+ */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 

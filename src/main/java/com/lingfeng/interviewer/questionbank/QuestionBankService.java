@@ -29,6 +29,21 @@ import java.util.Set;
  */
 @Slf4j
 @Component
+/**
+ * 题库服务：启动时加载 JSON，运行时按关键词检索。
+ *
+ * 【教学笔记 · 为什么不用数据库】
+ * 题库是“静态内容”，几百道题放 JSON 里，启动加载进内存，
+ * 检索是纯内存计算，比查库快得多；改题库只要换文件重启。
+ *
+ * 【打分规则（加权）】
+ * 知识点命中 5 分 / 分类 3 分 / 题干 2 分 / 答题要点 1 分，
+ * 再加一个按分词覆盖的 token bonus。
+ * 这样“问 Redis 持久化”会优先命中 Redis 分类下、知识点匹配的题。
+ *
+ * 【面试常问】
+ * - 为什么不用向量检索？（题量小、关键词明确，BM25 式匹配足够且零成本）
+ */
 public class QuestionBankService {
 
     private static final String RESOURCE = "question-bank/java-backend.json";

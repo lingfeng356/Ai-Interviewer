@@ -1,5 +1,24 @@
 package com.lingfeng.interviewer.common;
 
+/**
+ * Redis key 集中管理。
+ *
+ * 【教学笔记 · 命名规范】
+ * 业务:子类型:id，例如 interview:history:{sessionId}、agent:memo:{sessionId}。
+ * 好处：能用 interview:* 一次看清某类数据，也方便按前缀批量清理。
+ *
+ * 【本项目用到的 key】
+ * interview:history:{sid}       对话历史（List，7 天 TTL）
+ * interview:mode:{sid}          本场模式 AGENT/CLASSIC
+ * interview:reply:lock:{sid}    回答互斥锁
+ * interview:reply:idem:{sid}:{msgId}  回答幂等缓存（10 分钟）
+ * interview:request{requestId}  开始面试的幂等映射（注意这里少了冒号，属历史遗留）
+ * interview:progress:{sid}      评分进度缓存（10 分钟）
+ * agent:memo:{sid}              面试官笔记（List）
+ *
+ * 【面试常问】
+ * - 为什么 key 要统一管理？（避免各处手拼字符串，改一处漏一处）
+ */
 public class RedisKeyConstants {
 
     private RedisKeyConstants(){

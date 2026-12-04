@@ -7,6 +7,18 @@ import java.util.Set;
 /**
  * LLM 注册中心：按名字拿 ChatClient，业务层不用关心底层是哪个模型。
  */
+/**
+ * 模型注册中心的对外接口。
+ *
+ * 【教学笔记】
+ * 调用方（InterviewServiceImpl、RagServiceImpl）只依赖这个接口，
+ * 不关心底层是 DeepSeek 还是 Ollama。
+ *
+ * 三个方法：
+ *   getClient(name)   按名字拿 ChatClient（内部懒加载 + 缓存）
+ *   getDefault()      拿默认模型（llm.default-provider）
+ *   availableProviders() 前端下拉框用，新增模型自动多一项
+ */
 public interface LlmProviderRegistry {
 
     /**

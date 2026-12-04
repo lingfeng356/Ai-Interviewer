@@ -21,6 +21,29 @@ import java.awt.*;
 import java.util.List;
 import java.util.Set;
 
+/**
+ * 面试相关的 HTTP 入口（本项目的“总入口”）。
+ *
+ * 【教学笔记 · 这个类只做三件事】
+ * 1. 收参数（@RequestParam / @RequestBody）
+ * 2. 加注解（@RateLimit 限流、@Validated 校验）
+ * 3. 转发给 Service
+ * 业务逻辑一律不写在这里。
+ *
+ * 【接口一览】
+ * POST /interview/start      开始面试（requestId 幂等）
+ * POST /interview/reply      回答 + 追问（限流 10 次/分钟）
+ * POST /interview/provider   会话级热切换模型
+ * GET  /interview/providers  当前可用模型列表（前端下拉框用）
+ * POST /interview/finish     结束面试（异步评分）
+ * GET  /interview/report     查报告（可能返回“生成中”）
+ * GET  /interview/list       我的面试列表
+ * GET  /interview/sse        评分进度推送（token 走 query）
+ *
+ * 【面试常问】
+ * - 为什么 /sse 单独用 GET 且不走拦截器？（EventSource 不能带请求头）
+ * - finish 为什么是 POST 而不是 GET？（有状态变更）
+ */
 @Validated
 @RestController
 @RequestMapping("/interview")

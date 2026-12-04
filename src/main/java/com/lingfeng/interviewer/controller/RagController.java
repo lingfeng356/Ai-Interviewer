@@ -10,6 +10,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
+/**
+ * 知识库入口：导入文件 / 提问。
+ *
+ * 【教学笔记】
+ * 这是 RAG 的“调试入口”，不是面试主链路。
+ * 面试官那条链路用的是 RagService#retrieve（直接检索，不改写），
+ * 这里用的是 RagService#ask（先改写再检索再回答），因为用户问的问题更口语化。
+ */
 @RestController
 @RequestMapping("/rag")
 public class RagController {

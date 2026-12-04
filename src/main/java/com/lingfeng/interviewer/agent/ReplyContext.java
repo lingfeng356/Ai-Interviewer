@@ -22,6 +22,20 @@ import java.util.List;
  * @param resumeText     简历全文（供 searchResume 工具检索）
  * @param resumeProfile  简历结构化画像 JSON（可能为空串）
  */
+/**
+ * 一次回答所需的全部上下文（不可变 record）。
+ *
+ * 【教学笔记 · 为什么用 record】
+ * 它只在一次 reply 调用内传递，构造完就不该被修改；
+ * record 天然不可变、少写 getter/构造器，也避免“传着传着被改了一半”。
+ *
+ * 【字段含义】
+ * sessionId / redisKey   本场面试与它的历史 key
+ * provider               本回合使用的模型
+ * messages               已组装好的 Spring AI 消息（画像+简历+知识库+历史）
+ * stage / answeredRounds 当前阶段与已回答轮数
+ * resumeId/resumeText/resumeProfile  给工具用的简历信息
+ */
 public record ReplyContext(
         String sessionId,
         String redisKey,

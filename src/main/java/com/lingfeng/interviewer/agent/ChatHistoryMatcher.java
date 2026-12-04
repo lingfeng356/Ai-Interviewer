@@ -13,6 +13,23 @@ import java.util.List;
  * 历史的结构是：assistant(开场白) → user → assistant → user → ...
  * 所以一条 assistant 加上它后面那条 user，就是一轮完整问答。
  */
+/**
+ * Redis 对话历史的解析工具（纯函数，无状态）。
+ *
+ * 【教学笔记 · 历史长什么样】
+ * Redis List 里每条形如 "user:回答" / "assistant:提问"，
+ * 开场白是第一条 assistant。
+ *
+ * 【四个方法】
+ * opening()        取开场白（幂等命中时重放给前端）
+ * answeredCount()  数候选人回答了几轮（阶段计算用，开场白不算）
+ * pairs()          还原成问答对列表
+ * match()          按关键词在历史里搜（searchHistory 工具用）
+ *
+ * 【为什么单独抽出来】
+ * 这些逻辑被 Service 和工具复用，而且都是纯函数——可以单测，
+ * 不需要起 Spring、不需要 Redis。
+ */
 public final class ChatHistoryMatcher {
 
     private ChatHistoryMatcher() {

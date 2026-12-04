@@ -25,6 +25,25 @@ import java.util.concurrent.TimeUnit;
  * 4. 这个对象是每次 reply 新建的，可以安全地持有本轮上下文。
  */
 @Slf4j
+/**
+ * 面试官可调用的工具集（Spring AI @Tool）。
+ *
+ * 【教学笔记 · 六个工具】
+ * searchResume(keyword)             查简历原文（核实“他到底做没做过”）
+ * searchKnowledge(question)         查知识库要点（判断答得对不对）
+ * searchQuestionBank(topic,diff)    查题库（考察标准考点）
+ * searchHistory(keyword)            查已聊过的内容（避免重复提问）
+ * getInterviewProgress()            看阶段/第几题（只读）
+ * saveMemo(type,note)               记观察（评分时用）
+ *
+ * 【三条纪律（面试可讲）】
+ * 1. 工具永远不抛异常：异常会打断整轮 Agent，所以 catch 后返回一句“不可用，请继续”
+ * 2. 每个工具入口先查预算：超次数/超时直接返回“别再调了”的提示，让模型回到提问
+ * 3. 返回值都截断：工具输出可能很长，不截断会把响应和 prompt 撑爆
+ *
+ * 【为什么每轮 new 一个实例】
+ * 它持有本轮的上下文（sessionId、简历、trace），做成单例会串场。
+ */
 public class InterviewTools {
 
     /** 一次检索最多返回几段简历原文 */

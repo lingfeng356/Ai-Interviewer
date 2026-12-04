@@ -7,6 +7,15 @@ package com.lingfeng.interviewer.common;
  * 全局异常处理器能按码返回（400 参数/业务错误、403 无权访问、429 限流），
  * 前端也就能按错误码做不同处理，而不是所有错误都长一个样。
  */
+/**
+ * 业务异常：带 code，由 GlobalExceptionHandler 统一转成 Result。
+ *
+ * 【教学笔记 · 为什么不用 RuntimeException 直接抛】
+ * 业务错误需要“能让前端区分”的 code（403 无权限 / 429 限流 / 400 参数错），
+ * 直接抛 RuntimeException 会被兜底成 500，前端只能靠文案猜。
+ *
+ * 用法：throw new BusinessException("会话不存在") 或 BusinessException.forbidden(...)
+ */
 public class BusinessException extends RuntimeException {
 
     /** 通用业务错误（参数不对、状态不对…） */

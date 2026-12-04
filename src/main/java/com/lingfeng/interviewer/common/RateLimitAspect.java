@@ -17,6 +17,26 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 import java.util.Collections;
 import java.util.UUID;
 
+/**
+ * 限流切面：注解 → 拼 key → 执行 Lua → 决定放行或 429。
+ *
+ * 【教学笔记 · 为什么用 Lua 而不是先 GET 再 SET】
+ * “查窗口内数量 + 判断 + 写入”必须原子执行。
+ * 用 Redis 单命令拼不出来，分两步执行会出现“两个请求同时读到 9，都放行”的超卖式问题。
+ * Lua 在 Redis 里单线程执行，天然原子。
+ *
+ * 【key 的构成】
+ * rate_limit:{注解key}:{方法}:{ip 或 global}
+ * 所以同一个 limit 配置在不同接口上互不影响。
+ *
+ * 【IP 怎么取】
+ * X-Forwarded-For 的格式是 “客户端, 代理1, 代理2”，左边可伪造，
+ * 只有最右边（最近的代理追加的）可信，所以从右往左取第一个有效地址。
+ *
+ * 【已知不足】
+ * Redis 挂掉时，切面会直接抛异常（fail-closed），等于拒绝所有请求。
+ * 更合理的是 fail-open（限流组件故障时不限流），需要额外处理。
+ */
 @Aspect
 @Component
 public class RateLimitAspect {

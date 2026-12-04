@@ -4,6 +4,17 @@ import com.lingfeng.interviewer.dto.*;
 
 import java.util.List;
 
+/**
+ * 面试服务的对外接口。
+ *
+ * 【教学笔记 · 为什么要接口】
+ * Controller 依赖接口而不是实现，实现类里改数据库/换框架，Controller 不用动；
+ * 单测也能用 mock 替换实现。
+ *
+ * 【default 方法】
+ * reply(request) 是 reply(request, null) 的简写，给旧调用方（语音链路）用，
+ * 这样加“请求级模型覆盖”时不用改所有调用点。
+ */
 public interface InterviewService {
     /**
      * 开始一场面试。
