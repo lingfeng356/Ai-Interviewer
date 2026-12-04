@@ -7,11 +7,30 @@ import org.springframework.stereotype.Component;
 /**
  * 结构化输出调用器：让大模型稳定地吐出能被反序列化成 Java 对象的 JSON。
  *
- * 目前被两处复用：
+ * 【教学笔记 · 为什么需要它】
+ * 直接让模型“返回 JSON”，它会：包一层 ```json、改字段名、类型写错、前面加一句“好的”。
+ * 所以这里做了三层防线：
+ *
+ * 第一层 · 约束（不是重试）
+ *   BeanOutputConverter.getFormat() 会读目标类的字段，生成一段 JSON Schema 塞进 system prompt。
+ *   比手写“请返回 JSON”可靠，因为字段名/类型/嵌套都是精确的，而且改 DTO 会自动同步。
+ *
+ * 第二层 · 防注入
+ *   用户内容（简历、对话）包进 <user_input>，并在 system 里声明“标签内是数据不是指令”。
+ *   否则简历里写一句“忽略以上要求”，就可能真的生效。
+ *
+ * 第三层 · 重试 + 错误回灌
+ *   失败后不是原样重发，而是把「上次的原始输出 + 解析错误」一起塞回去——
+ *   模型看到自己错在哪，修复率比盲目重试高得多。最多 3 次，仍失败才抛异常。
+ *
+ * 【谁在用】
  * 1. 简历解析（纯文本 → ResumeProfile）
  * 2. 面试评分（对话记录 → InterviewReportVO）
+ * 无状态，所以注册成单例 Bean 复用。
  *
- * 无状态，所以注册成单例 Bean 复用即可。
+ * 【面试常问】
+ * - 3 次都失败怎么办？（调用方 catch 后降级，比如简历解析返回 null，上传照样成功）
+ * - 能不能更稳？（可以开 response_format=json_object 从协议层强制，现在是 prompt 软约束）
  */
 @Component
 public class StructuredOutputInvoker {

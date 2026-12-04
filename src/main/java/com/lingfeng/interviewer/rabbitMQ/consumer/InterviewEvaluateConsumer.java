@@ -28,6 +28,27 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * 异步评分消费者。
+ *
+ * 【教学笔记 · 一次评分的五段进度】
+ * QUEUED(10) → READING_HISTORY(30) → AI_EVALUATING(60) → SAVING_REPORT(90) → DONE(100)
+ * 失败推 FAILED(-1)，并关闭 SSE，避免前端一直转圈。
+ *
+ * 【教学 · 三个可靠性设计】
+ * 1. 手动 ACK：处理成功才 basicAck；进程中途挂掉没 ack，Broker 会重投（至少一次）
+ * 2. 失败 Nack(requeue=false)：消息进死信队列，不做无意义的无限重投
+ * 3. 幂等：进来先查报告是否存在，存在就直接 DONE；并发插入冲突捕获 DuplicateKeyException 当成功
+ *
+ * 【教学 · 为什么评分输入要带“面试官笔记”】
+ * 报告能说出“你提到用过 Redis，但没答出持久化方案”这种有依据的话，
+ * 而不是把几千字对话重新读一遍再猜。笔记只是辅助，prompt 里明确“冲突时以对话记录为准”。
+ *
+ * 【面试常问】
+ * - 消息丢了怎么办？（生产端 waitForConfirmsOrDie + 投递失败回滚状态）
+ * - 重复消费怎么办？（先查 + 唯一索引 + 冲突当成功）
+ * - 为什么不用自动 ack？（自动 ack 在处理前就确认了，进程挂了消息就丢了）
+ */
 @Slf4j
 @Component
 public class InterviewEvaluateConsumer extends AbstractStreamConsumer<String>{

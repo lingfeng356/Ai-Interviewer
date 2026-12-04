@@ -14,11 +14,21 @@ import java.util.stream.Collectors;
 /**
  * LLM 注册中心实现（SPI 版）。
  *
- * 改造前：一堆 switch 硬编码 bean 名，新增一个模型要改 3 个地方（枚举 / switch / Bean）。
- * 改造后：所有 LlmProvider 实现由 Spring 自动注入进来，这里一行都不用动。
+ * 【教学笔记 · 和“硬编码分发”的区别】
+ * 改造前：一堆 switch 按 bean 名硬编码，新增模型要改枚举、switch、配置三处。
+ * 改造后：所有 LlmProvider 实现由 Spring 自动注入成 List，这里按 name() 建表，
+ *         注册中心不认识任何一个具体类。
  *
- * 这就是「注册中心」和「硬编码分发器」的区别 ——
- * 新的提供者能自己注册进来，中心不需要改。
+ * 【新增一个模型要改哪几处】
+ * 1. application.yml：llm.providers.xxx 加 api-key / base-url / model
+ * 2. ChatModelConfig：加一个 @Bean("xxxChatModel")（每个厂商 SDK 不一样）
+ * 3. 新建 XxxProvider implements LlmProvider，@Component，name() 返回 "xxx"
+ * 不需要改：本类、Controller、前端下拉框（它们都读接口，自动多一项）
+ *
+ * 【面试常问】
+ * - ChatClient 为什么能缓存？（它是无状态的，构建一次反复用）
+ * - 为什么 normalize？（前端传 "DeepSeek " 也能对上）
+ * - 模型不存在会怎样？（抛 BusinessException，前端拿到 400 的友好提示）
  */
 @Component
 public class LlmProviderRegistryImpl implements LlmProviderRegistry {

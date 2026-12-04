@@ -17,6 +17,28 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 
+/**
+ * RAG：知识库入库 + 检索。
+ *
+ * 【教学笔记 · 两个入口，用途不同】
+ * ask(query)      给“用户提问”用：先让模型把口语问题改写成关键词，再检索，再让模型基于资料回答。
+ *                 代价是两次模型调用，但用户能等、要准。
+ * retrieve(query) 给“面试官”用：直接把候选人的回答拿去检索，返回资料片段塞进 prompt。
+ *                 不改写，因为它在答题主链路上，每轮多一次模型调用会明显变慢。
+ *
+ * 【为什么 ask 要先改写】
+ * 向量检索比的是“语义相似度”，长句里的废话会稀释语义。
+ * 比如“那个缓存挂了咋整”里没有“Redis”，可能召回不到 Redis 文档；
+ * 压成“Redis 故障 持久化 哨兵”再检索，命中率明显更高。
+ *
+ * 【阈值怎么定】
+ * ask 用 0.6/0.7（面向用户回答，宁可少召回也不编）；
+ * retrieve 用 0.5（给面试官当参考，宁可多召回）。
+ *
+ * 【入库为什么要分批】
+ * vectorStore.add() 内部对每个块调一次 embedding 接口，
+ * 一次丢上千个块会触发限流/超时，所以按 50 个一批。
+ */
 @Slf4j
 @Service
 public class RagServiceImpl implements RagService {

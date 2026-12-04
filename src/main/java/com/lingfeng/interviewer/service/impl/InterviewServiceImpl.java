@@ -46,6 +46,35 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * 面试会话的“总调度”：开始、回答、结束、查报告。
+ *
+ * 【教学笔记 · 一次回答（reply）到底做了什么】
+ *  1. 幂等：锁外查缓存 → 命中直接回放（超时重发不会重复提问）
+ *  2. 加锁：按 sessionId 加分布式锁，防同一场面试并发写历史
+ *  3. 校验：会话存在、归属正确、状态未结束
+ *  4. 恢复：Redis 历史为空时，从 MySQL 快照回填（否则阶段会退回自我介绍）
+ *  5. 写用户回答到 Redis，并同步一份 MySQL 快照
+ *  6. 读全量历史 → 组装 messages（画像 / 简历 / 知识库 / 对话）
+ *  7. 数已回答轮数 → 算当前阶段
+ *  8. 调模型（Agent 模式带工具，经典模式直接 chat）
+ *  9. 回复写回 Redis → TTS → 返回 VO
+ *
+ * 【三种存储分别放什么】
+ * MySQL   ：会话、简历、报告（事实，不能丢）
+ * Redis   ：对话历史、模式、锁、幂等缓存（过程，可重建）
+ * pgvector：知识库（语义检索，走 RagService）
+ *
+ * 【面试常问】
+ * - 锁为什么按 sessionId？为什么用 Redis 锁不用 synchronized？
+ * - 为什么先写 user 再读历史？
+ * - 阶段为什么用轮数算，不让模型判断？
+ * - 有锁了为什么还要 messageId 幂等？
+ * - Redis 挂了怎么办？（历史靠快照回填；限流组件目前 fail-closed，应改 fail-open）
+ *
+ * 【建议阅读顺序】
+ * start → doStart → reply → prepareReply → doReply → finish → report
+ */
 @Slf4j
 @Service
 public class InterviewServiceImpl implements InterviewService {
@@ -89,6 +118,19 @@ public class InterviewServiceImpl implements InterviewService {
 
 
 
+    /**
+     * 开始一场面试（幂等的三层防护）。
+     *
+     * 【教学】为什么要幂等：
+     * 用户双击、或前端超时后重试，会创建两场面试、两份报告。
+     * 三层防护：
+     *   锁        → 两个请求「同时」到达，只有一个能进
+     *   查映射    → 第二个请求「后」到达，直接返回上次的 sessionId
+     *   写映射    → 下次再重试时命中（1 小时 TTL）
+     *
+     * 【教学】锁的 key 为什么用 requestId 而不是 sessionId：
+     * 这时候 session 还没生成，只能用客户端给的幂等键。
+     */
     @Override
     public StartInterviewVO start(Long resumeId, String provider, String requestId, String mode) {
         //没有requestId，直接走原有逻辑
@@ -230,10 +272,19 @@ public class InterviewServiceImpl implements InterviewService {
     /**
      * 回答 + AI 追问。
      *
-     * 为什么要加锁：同一场面试如果两个请求同时进来（用户手快连点、或者开了两个标签页），
-     * 两边都会往 Redis 对话历史里塞自己的回答、再各自读一遍历史，
-     * 结果 AI 看到的是半截对话、回复顺序也是乱的。
-     * 所以按 sessionId 加 Redisson 锁，把同一场面试的回答串行化。
+     * 【教学 · 为什么要加锁】
+     * 同一场面试如果两个请求同时进来（手快连点、或开了两个标签页），
+     * 两边都会往 Redis 历史里塞自己的回答、再各自读一遍历史，
+     * AI 看到的是半截对话、回复顺序也是乱的。所以按 sessionId 加锁串行化。
+     *
+     * 【教学 · 为什么锁内还要再查一次幂等缓存】
+     * 两个并发请求可能都错过了“锁外”那次查询，
+     * 锁把它们串行化之后，后到的那个在锁内命中，就不会重复处理。
+     *
+     * 【教学 · 锁的参数 tryLock(3, 120)】
+     *   3 秒   = 最多等这么久，拿不到就快速失败（不把请求挂死）
+     *   120 秒 = 租期，防止服务中途挂掉导致锁永远不释放
+     * 注意它是「固定租期、不自动续期」，长回合有提前释放的风险（已知遗留）。
      */
     @Override
     public ReplyVO reply(ReplyRequest request, String overrideProvider) {
@@ -379,6 +430,14 @@ public class InterviewServiceImpl implements InterviewService {
     /**
      * 回答流程的公共前置逻辑：
      * 校验会话 → 存用户回答 → 读历史 → 知识库检索 → 组装 Spring AI 的 messages
+     */
+    /**
+     * 回答流程的公共前置逻辑：校验 → 恢复 → 存回答 → 读历史 → 检索 → 组装 messages → 算阶段。
+     *
+     * 【教学】这段的顺序是有讲究的：
+     * - 校验必须在写 Redis 之前（不产生“无权却已写入”的脏数据）
+     * - 恢复必须在“写 user”之前（否则刚写进去一条，就不算“历史为空”了）
+     * - 写 user 必须在“读历史”之前（这样 answeredRounds 包含本轮，阶段不慢一拍）
      */
     private ReplyContext prepareReply(ReplyRequest request, String overrideProvider) {
         String sessionId = request.getSessionId();
@@ -553,6 +612,18 @@ public class InterviewServiceImpl implements InterviewService {
      *
      * 注意：这是「最终一致性」的简化版。要做到彻底可靠得上本地消息表 + 定时补偿，
      * 对这个项目来说上面这套已经够用了。
+     */
+    /**
+     * 结束面试 → 异步评分。
+     *
+     * 【教学】三个关键点：
+     * 1. CAS 更新：update 带 eq(status,"ONGOING")，两个并发请求只有一个能成功，不用加锁
+     * 2. afterCommit：事务提交后才投 MQ；否则事务回滚了，消费者会去评一场没结束的面试
+     * 3. 幂等分支：已 FINISHED 但报告不存在（上次评分失败/进死信），允许重新投递一次
+     *
+     * 【教学】为什么立刻返回：
+     * 评分要调大模型、几十秒，同步会占死 HTTP 线程。这里只返回“生成中”，
+     * 前端用 SSE + 轮询拿进度。
      */
     @Override
     @Transactional
@@ -744,6 +815,15 @@ public class InterviewServiceImpl implements InterviewService {
     /*
     * 抽取start原有逻辑
     * */
+    /**
+     * 真正创建会话的地方（被 start 的锁保护着）。
+     *
+     * 【教学】四步：校验简历归属 → 写 MySQL 会话 → 模式写 Redis → 生成并保存开场白。
+     *
+     * 【教学】开场白为什么用 classic prompt、固定 SELF_INTRO：
+     * 开场只是“请自我介绍”，不需要查简历、查题库，用 Agent 反而多一轮工具循环；
+     * 环节是确定的，也不需要计算。
+     */
     private StartInterviewVO doStart(Long resumeId, String provider, String mode){
         String sessionId = UUID.randomUUID().toString();
 

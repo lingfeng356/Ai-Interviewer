@@ -21,6 +21,29 @@ import java.io.IOException;
 import java.time.LocalDate;
 import java.util.UUID;
 
+/**
+ * 简历上传 + 解析。
+ *
+ * 【教学笔记 · 8 步链路】
+ * ① 校验：非空 + 后缀 .pdf
+ * ② 建目录：uploads/2026/11/22/
+ * ③ 文件名换成 UUID.pdf（防重名覆盖、防路径穿越）
+ * ④ 存盘（必须用绝对路径，原因见下）
+ * ⑤ Tika 抽纯文本
+ * ⑥ 截断 6000 字 → 调模型抽结构化画像
+ * ⑦ 存 MySQL（全文 + 画像 JSON 都存）
+ * ⑧ 返回 { resumeId, fileName, filePath, profile }
+ *
+ * 【为什么分两段解析（Tika + 模型），而不是把 PDF 直接丢给模型】
+ * 1. 我们用的是文本模型，没有 PDF 输入通道；PDF 是压缩二进制，直接送进去读不懂、token 还会爆
+ * 2. 文本要落库，后续 searchResume 工具要靠它按关键词检索，PDF 存进去搜不了
+ * 3. 先抽文本才能“截断”和“降级”——模型抽字段失败时，纯文本还在，面试照样能进行
+ *
+ * 【面试常问】
+ * - 为什么解析失败不让上传失败？（增强能力不能拖垮核心能力）
+ * - 为什么截 6000 字？（token 成本 + 上下文限制）
+ * - 为什么文件名要重命名？（防覆盖、防 ../ 路径穿越）
+ */
 @Slf4j
 @Service
 public class ResumeServiceImpl implements ResumeService {
@@ -71,6 +94,8 @@ public class ResumeServiceImpl implements ResumeService {
             throw new BusinessException("上传文件不能为空");
         }
 
+        // 【教学】这里只校验了后缀，属于已知不足：
+        // 把 a.exe 改名成 a.pdf 也能过。更严的做法是校验文件头魔数（%PDF）或 Content-Type。
         String originalFileName = file.getOriginalFilename();
         if(originalFileName == null || !originalFileName.toLowerCase().endsWith(".pdf")){
             throw new BusinessException("只支持PDF格式的简历");
@@ -89,6 +114,9 @@ public class ResumeServiceImpl implements ResumeService {
         String filePath = dirPath + newFileName;
 
         //4.保存pdf文件到本地磁盘
+        // 【教学】必须 getAbsoluteFile()：
+        // MultipartFile.transferTo 传相对路径时，Servlet 容器会把它解析到「临时目录」下，
+        // 而不是你项目的 uploads/，结果就是“明明存了，却找不到”。
         try{
             file.transferTo(new File(filePath).getAbsoluteFile());
         }catch (IOException e){
