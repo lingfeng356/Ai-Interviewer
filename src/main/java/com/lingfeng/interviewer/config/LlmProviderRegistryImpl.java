@@ -12,23 +12,50 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * LLM 注册中心实现（SPI 版）。
+ * ============================================================
+ * LlmProviderRegistryImpl —— 模型注册中心（SPI 版）
+ * ============================================================
  *
- * 【教学笔记 · 和“硬编码分发”的区别】
- * 改造前：一堆 switch 按 bean 名硬编码，新增模型要改枚举、switch、配置三处。
- * 改造后：所有 LlmProvider 实现由 Spring 自动注入成 List，这里按 name() 建表，
- *         注册中心不认识任何一个具体类。
+ * 问题：项目支持 DeepSeek / Ollama，以后还想加 qwen、通义、智谱。
+ * 如果写成 switch(名字){ case "deepseek": ... }，每加一个模型都要改分发代码。
  *
- * 【新增一个模型要改哪几处】
+ * <pre>
+ *   改造前：调用方 ──► switch(provider) ──► new DeepSeekChatModel / new OllamaChatModel
+ *                     （新增模型 = 改 switch + 改枚举 + 改配置）
+ *
+ *   改造后：调用方 ──► LlmProviderRegistry.getClient(name)
+ *                              │
+ *                              ▼
+ *                     Map&lt;name, LlmProvider&gt;   ← Spring 把实现类自动收集成 List
+ *                              │
+ *                              ▼
+ *                     provider.chatClient()（懒加载 + 缓存）
+ *                     （新增模型 = 加一个 @Component 实现类 + 加配置）
+ * </pre>
+ *
+ * ============================================================
+ * 新增一个模型要改哪几处
+ * ============================================================
  * 1. application.yml：llm.providers.xxx 加 api-key / base-url / model
- * 2. ChatModelConfig：加一个 @Bean("xxxChatModel")（每个厂商 SDK 不一样）
+ * 2. ChatModelConfig：加 @Bean("xxxChatModel")（每个厂商 SDK 不一样）
  * 3. 新建 XxxProvider implements LlmProvider，@Component，name() 返回 "xxx"
- * 不需要改：本类、Controller、前端下拉框（它们都读接口，自动多一项）
+ * 不需要改：本类、Controller、前端下拉框（都读接口，自动多一项）
  *
- * 【面试常问】
- * - ChatClient 为什么能缓存？（它是无状态的，构建一次反复用）
- * - 为什么 normalize？（前端传 "DeepSeek " 也能对上）
- * - 模型不存在会怎样？（抛 BusinessException，前端拿到 400 的友好提示）
+ * ============================================================
+ * 面试常问
+ * ============================================================
+ * Q: 注册中心怎么"自动收集"的？
+ * A: 构造器参数 List<LlmProvider>，Spring 会把容器里所有实现按类型注入进来，
+ *    我们在构造器里按 name() 建成 Map。
+ *
+ * Q: ChatClient 为什么要缓存？
+ * A: 它是无状态的（不持有对话），构建一次反复用即可；每次 new 会重复建 HTTP 客户端。
+ *
+ * Q: 模型名不存在会怎样？
+ * A: 抛 BusinessException（400），前端拿到"不支持的模型"提示，而不是 500。
+ *
+ * Q: normalize 有什么用？
+ * A: 前端可能传 "DeepSeek " 或 "DEEPSEEK"，统一 trim + 小写后匹配。
  */
 @Component
 public class LlmProviderRegistryImpl implements LlmProviderRegistry {
