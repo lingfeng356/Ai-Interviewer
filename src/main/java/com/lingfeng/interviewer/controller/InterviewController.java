@@ -22,27 +22,48 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 面试相关的 HTTP 入口（本项目的“总入口”）。
+ * ============================================================
+ * InterviewController —— 面试相关 HTTP 入口
+ * ============================================================
  *
- * 【教学笔记 · 这个类只做三件事】
- * 1. 收参数（@RequestParam / @RequestBody）
- * 2. 加注解（@RateLimit 限流、@Validated 校验）
- * 3. 转发给 Service
- * 业务逻辑一律不写在这里。
+ * 这个类只做三件事：收参数 → 加注解（限流/校验）→ 转发给 Service。
+ * 任何业务逻辑都不写在这里。
  *
- * 【接口一览】
- * POST /interview/start      开始面试（requestId 幂等）
- * POST /interview/reply      回答 + 追问（限流 10 次/分钟）
- * POST /interview/provider   会话级热切换模型
- * GET  /interview/providers  当前可用模型列表（前端下拉框用）
- * POST /interview/finish     结束面试（异步评分）
- * GET  /interview/report     查报告（可能返回“生成中”）
- * GET  /interview/list       我的面试列表
- * GET  /interview/sse        评分进度推送（token 走 query）
+ * <pre>
+ *  接口一览（METHOD PATH 说明 鉴权方式）
+ *  ─────────────────────────────────────────────────────────────
+ *  POST /interview/start      开始面试（requestId 幂等）      拦截器
+ *  POST /interview/reply      回答 + 追问（10 次/分钟）       拦截器 + 限流
+ *  POST /interview/provider   会话级热切换模型                拦截器
+ *  GET  /interview/providers  可用模型列表（前端下拉框）      拦截器
+ *  POST /interview/finish     结束面试（异步评分）            拦截器
+ *  GET  /interview/report     查报告（可能"生成中"）          拦截器
+ *  GET  /interview/list       我的面试列表                    拦截器
+ *  GET  /interview/sse        评分进度推送                    token 走 query
+ * </pre>
  *
- * 【面试常问】
- * - 为什么 /sse 单独用 GET 且不走拦截器？（EventSource 不能带请求头）
- * - finish 为什么是 POST 而不是 GET？（有状态变更）
+ * ============================================================
+ * 三个容易踩的点
+ * ============================================================
+ * 1. /sse 为什么排除在拦截器之外
+ *    浏览器原生 EventSource 不能自定义请求头，带不了 satoken。
+ *    所以它把 token 放 query，Controller 里用 StpUtil.getLoginIdByToken 手动校验，
+ *    再调用 assertOwner 确认"这场面试是你的"。
+ *
+ * 2. finish 为什么是 POST
+ *    它修改会话状态（ONGOING → FINISHED），不是幂等读操作。
+ *
+ * 3. start 为什么要求 requestId
+ *    没有它，用户双击就会创建两场面试、两份报告。
+ *
+ * ============================================================
+ * 面试常问
+ * ============================================================
+ * Q: Controller 为什么这么薄？
+ * A: 业务规则要能被复用和单测；放 Controller 里就只能靠 HTTP 测。
+ *
+ * Q: 参数校验在哪做？
+ * A: @Validated + DTO 上的 @NotBlank 等注解，失败由 GlobalExceptionHandler 转成 400。
  */
 @Validated
 @RestController

@@ -13,21 +13,56 @@ import java.util.Base64;
 import java.util.Map;
 
 /**
- * 语音回答入口：一次请求走完 ASR → AI 回答 → TTS。
+ * ============================================================
+ * VoiceController —— 语音回答入口（ASR → AI → TTS 一次走完）
+ * ============================================================
  *
- * 【教学笔记 · 为什么编排放在 Controller 而不是 Service】
- * 如果把它放进 InterviewService，就会变成 InterviewServiceImpl 依赖 VoiceService，
- * 而 VoiceServiceImpl 又可能需要 InterviewService —— 形成循环依赖。
- * 放在 Controller 这一层“组装”，两个 Service 互不认识。
+ * <pre>
+ *  前端                本 Controller              VoiceService        InterviewService
+ *  ────                ──────────────             ────────────        ────────────────
+ *  POST /interview/voice
+ *   (audio + sessionId + messageId)
+ *        │
+ *        ▼
+ *   ① speechToText(audio) ─────────────► 落临时文件 → ASR → 删临时文件
+ *        │  得到 userText
+ *        ▼
+ *   ② reply({sessionId, answer, messageId}) ───────────────────────► 复用文字回答的
+ *        │                                                           锁/历史/阶段/幂等
+ *        │  得到 ReplyVO（含 aiText）
+ *        ▼
+ *   ③ textToSpeech(aiText) ────────────► TTS → mp3 字节
+ *        │
+ *        ▼
+ *   ④ 返回 { userText, aiText, aiAudio(base64), stage, stageName }
+ * </pre>
  *
- * 【链路】
- * 1. speechToText：音频 → 文字（paraformer-v2）
- * 2. interviewService.reply：复用文字回答的整套逻辑（锁、历史、阶段）
- * 3. textToSpeech：回答 → mp3（cosyvoice-v1）
- * 4. 返回 { userText, aiText, aiAudio, stage, stageName }
+ * ============================================================
+ * 为什么编排放在 Controller，而不是 InterviewService
+ * ============================================================
+ * 如果把它放进 InterviewService：
+ *   InterviewServiceImpl 依赖 VoiceService，
+ *   而 VoiceServiceImpl 又可能需要 InterviewService → 循环依赖。
+ * 放在 Controller 这一层"组装"，两个 Service 互不认识，依赖方向清晰。
  *
- * 【教学 · messageId】
- * 语音同样支持幂等：超时重发时带同一个 messageId，后端回放上次结果。
+ * ============================================================
+ * 为什么 messageId 要透传
+ * ============================================================
+ * 语音同样会超时重发。带上同一个 messageId，第二次请求直接回放上次结果，
+ * 不会重复识别、重复调模型、重复扣费。
+ *
+ * ============================================================
+ * 面试常问
+ * ============================================================
+ * Q: 为什么语音要走"先转文字"再复用文字链路？
+ * A: 避免为语音单独写一套锁/历史/阶段逻辑；转成文字后，所有规则自动复用。
+ *
+ * Q: 音频文件怎么处理？
+ * A: 落临时文件（SDK 需要文件路径），识别完在 finally 里删除。
+ *
+ * Q: 为什么 aiAudio 用 base64 返回？
+ * A: 前端直接 new Audio("data:audio/mp3;base64,...") 播放，省一次下载请求。
+ *    代价是响应体变大，长回答要改成流式/URL。
  */
 @RestController
 @RequestMapping("/interview")
